@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.30 — Moodle Report includes comments saved this session</div>
+      <div class="version-tag">v4.31 — download annotations (with or without colour coding)</div>
     </div>
   </div>
 
@@ -3448,7 +3448,19 @@ function renderGrammarAnalysis() {
   const weekOptions = forumClassData.schedule.slice().sort(function(a, b) { return b.Week - a.Week; })
     .map(function(s) { return '<option value="' + s.Week + '" ' + (s.Week === grammarWeek ? 'selected' : '') + '>' + String(s.Week).padStart(2, '0') + ' \u00b7 ' + esc(s.DateRangeLabel) + '</option>'; }).join('');
 
+  const dlWeekOptions = '<option value="all">All weeks</option>' + forumClassData.schedule.slice().sort(function(a, b) { return b.Week - a.Week; })
+    .map(function(s) { return '<option value="' + s.Week + '" ' + (s.Week === grammarWeek ? 'selected' : '') + '>Week ' + String(s.Week).padStart(2, '0') + ' \u00b7 ' + esc(s.DateRangeLabel) + '</option>'; }).join('');
+
   document.getElementById('forum-content').innerHTML =
+    // Download annotations (v4.31) — StudentIds only, never names or numbers.
+    '<div class="card" style="margin-bottom:14px"><div style="font-weight:600;font-size:14px;margin-bottom:4px">Download annotations</div>' +
+    '<div style="font-size:12px;color:var(--ink-mute);margin-bottom:12px">Saves this class\u2019s imported annotations as a file \u2014 StudentIds only, no names or student numbers.</div>' +
+    '<div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">' +
+    '<div><label class="field-label" style="margin-bottom:6px" for="annDlWeek">Week</label><select id="annDlWeek">' + dlWeekOptions + '</select></div>' +
+    '<div><label class="field-label" style="margin-bottom:6px" for="annDlFormat">Format</label><select id="annDlFormat"><option value="json">JSON (same format as the import)</option><option value="tsv">TSV (spreadsheet)</option></select></div>' +
+    '<label style="display:flex;align-items:center;gap:8px;font-size:13px;padding-bottom:8px;cursor:pointer"><input type="checkbox" id="annDlColours"> Include colour coding</label>' +
+    '<div style="margin-left:auto"><button class="btn" id="annDlBtn" onclick="downloadAnnotations()">\u2B07 Download</button></div>' +
+    '</div></div>' +
     '<div class="card" style="margin-bottom:14px"><div class="toggle-row" style="border-bottom:none;padding-bottom:0"><div><div class="tname">Show untreatable errors</div><div class="tdesc">Grey-highlight collocation/idiom/word-choice/awkward-phrasing errors on students\u2019 feedback. Data is always recorded either way.</div></div>' +
     '<label class="switch"><input type="checkbox" ' + (forumClassData.settings.ShowUntreatableErrors ? 'checked' : '') + ' onchange="saveSettingsField(\'showUntreatableErrors\',this.checked)"><span class="slider"></span></label></div></div>' +
     '<div class="card" style="margin-bottom:14px"><div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">' +
@@ -3474,6 +3486,158 @@ function renderGrammarAnalysis() {
     '<textarea id="spellingImportInput" rows="6" placeholder=\'{"week": 4, "students": [...]}\' style="font-family:monospace;font-size:12px"></textarea>' +
     '<button class="btn btn-sm" style="margin-top:10px" onclick="doImportSpellingCorrections()">Save to spelling folder →</button>' +
     '<div id="spellingImportResult" style="margin-top:12px"></div></div>';
+}
+
+// ── Download annotations (v4.31) ──────────────────────────────────────────
+// One week or every scheduled week, as JSON (the same shape the import takes:
+// {"cycle": N, "students": [...]}, or {"weeks": [...]} for all weeks) or as a
+// TSV for a spreadsheet. Identifies students by StudentId only. With colour
+// coding on, each entry also gets that week's frozen colour snapshot
+// (unit → colour, plus the scaffold border) and every mark's colour, worked
+// out exactly as the reflection sheet does (ccfUnitState / ccfUnitBorder) —
+// including grey marks, whatever the "Show untreatable errors" setting is.
+const ANN_COLOUR_KEYS = ['green', 'yellow', 'orange', 'red', 'purple', 'grey'];
+
+function annMarksWithColours(text, colourMap) {
+  const re = /\{(\^|[^{}|]*)\|([A-Z]+)(?:\|([BI]\d+(?:\/[BI]\d+)?))?\}/g;
+  const marks = []; let m;
+  while ((m = re.exec(text || '')) !== null) {
+    const units = m[3] ? m[3].split('/') : [];
+    const unit = units[0] || '';
+    const colour = ccfUnitState(m[2], unit, colourMap);
+    const noUnit = colour === 'purple' || colour === 'grey';
+    marks.push({ text: m[1], code: m[2], unit: m[3] || '', colour: colour, border: noUnit ? false : ccfUnitBorder(unit, colourMap) });
+  }
+  return marks;
+}
+function annColourCounts(marks) {
+  const c = {}; ANN_COLOUR_KEYS.forEach(function(k) { c[k] = 0; });
+  marks.forEach(function(mk) { if (c[mk.colour] !== undefined) c[mk.colour]++; });
+  return c;
+}
+function annLevelFor(studentId, tierById, text) {
+  if (tierById[studentId]) return tierById[studentId];
+  return /\|I\d+/.test(text || '') ? 'Intermediate' : 'Basic';
+}
+function annTsvCell(v) { return String(v == null ? '' : v).replace(/\t/g, ' ').replace(/\r?\n/g, '\\n'); }
+function annSaveFile(content, fileName, type) {
+  const blob = new Blob([type.indexOf('tab-separated') !== -1 ? '﻿' + content : content], { type: type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = fileName; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+}
+
+async function downloadAnnotations() {
+  const btn = document.getElementById('annDlBtn');
+  const weekVal = document.getElementById('annDlWeek').value;
+  const format = document.getElementById('annDlFormat').value;
+  const withColours = document.getElementById('annDlColours').checked;
+  const weeks = weekVal === 'all'
+    ? forumClassData.schedule.map(function(s) { return Number(s.Week); }).sort(function(a, b) { return a - b; })
+    : [Number(weekVal)];
+  const roster = (forumClassData.roster || []).filter(function(r) { return r.StudentNumber && r.StudentId; })
+    .map(function(r) { return { studentNumber: r.StudentNumber, studentId: r.StudentId }; });
+  if (!roster.length || !weeks.length) { showToast('No students or weeks to export.'); return; }
+
+  const origLabel = btn.textContent;
+  btn.disabled = true;
+  const BATCH = 5, TIMEOUT_MS = 15000;
+  const total = weeks.length * roster.length;
+  let done = 0, failed = 0;
+  const progress = function(stage) { const t = stage + ' ' + done + '/' + total + '…'; btn.textContent = t; showLoading(t); };
+
+  try {
+    // Textbook level comes from the full roster (getClassData doesn't carry it);
+    // if that call fails, the level is read from the unit prefixes instead.
+    const tierById = {};
+    try {
+      const rr = await withTimeout(api('forum', { action: 'getRoster', classId: currentClassId }, { silent: true }), TIMEOUT_MS);
+      ((rr && rr.roster) || []).forEach(function(r) { if (r.StudentId && r.TextbookTier) tierById[r.StudentId] = r.TextbookTier; });
+    } catch (e) { /* fall back to unit prefixes */ }
+
+    const weekBlocks = [];
+    for (const week of weeks) {
+      const students = [];
+      for (let i = 0; i < roster.length; i += BATCH) {
+        const batch = roster.slice(i, i + BATCH);
+        const settled = await Promise.allSettled(batch.map(function(r) {
+          return withTimeout(api('forum', { action: 'getAnnotationForWeek', classId: currentClassId, studentNumber: r.studentNumber, week: week }, { silent: true }), TIMEOUT_MS);
+        }));
+        const found = [];
+        batch.forEach(function(r, idx) {
+          const res = settled[idx];
+          const v = res.status === 'fulfilled' ? res.value : null;
+          if (!v || !v.ok) { failed++; return; }
+          if (v.found && v.annotatedText) found.push({ r: r, v: v });
+        });
+        let colourResults = [];
+        if (withColours && found.length) {
+          colourResults = await Promise.allSettled(found.map(function(f) {
+            return withTimeout(api('forum', { action: 'getColourStateForWeek', classId: currentClassId, studentNumber: f.r.studentNumber, week: week }, { silent: true }), TIMEOUT_MS);
+          }));
+        }
+        found.forEach(function(f, idx) {
+          const entry = {
+            studentId: f.r.studentId,
+            textbookLevel: annLevelFor(f.r.studentId, tierById, f.v.annotatedText),
+            title: f.v.title || '',
+            wordCount: Number(f.v.wordCount) || f.v.wordCount || '',
+            annotatedText: f.v.annotatedText,
+            importedAt: f.v.importedAt || ''
+          };
+          if (withColours) {
+            const cr = colourResults[idx];
+            const cv = cr && cr.status === 'fulfilled' ? cr.value : null;
+            const colourMap = (cv && cv.ok && cv.colours) ? cv.colours : {};
+            if (!(cv && cv.ok)) entry.coloursMissing = true;
+            entry.colours = colourMap;
+            entry.marks = annMarksWithColours(f.v.annotatedText, colourMap);
+            entry.colourCounts = annColourCounts(entry.marks);
+          }
+          students.push(entry);
+        });
+        done += batch.length;
+        progress('Fetching');
+      }
+      students.sort(function(a, b) { return a.studentId < b.studentId ? -1 : a.studentId > b.studentId ? 1 : 0; });
+      if (students.length) weekBlocks.push({ cycle: week, students: students });
+    }
+
+    const entryCount = weekBlocks.reduce(function(n, w) { return n + w.students.length; }, 0);
+    if (!entryCount) { showToast('No imported annotations found for ' + (weekVal === 'all' ? 'any week' : 'Week ' + weekVal) + '.'); return; }
+
+    const base = currentClassId + (weekVal === 'all' ? '_AllWeeks' : '_Week' + String(weekVal).padStart(2, '0')) + '_annotations' + (withColours ? '_colours' : '');
+    if (format === 'json') {
+      const out = weekVal === 'all'
+        ? { classLabel: currentClassLabel || currentClassId, exportedAt: new Date().toISOString(), weeks: weekBlocks }
+        : weekBlocks[0];
+      annSaveFile(JSON.stringify(out, null, 2), base + '.json', 'application/json');
+    } else {
+      const head = ['StudentId', 'TextbookLevel', 'Week', 'Title', 'WordCount', 'AnnotatedText', 'ImportedAt'];
+      if (withColours) head.push('Green', 'Yellow', 'Orange', 'Red', 'Purple', 'Grey', 'UnitColours');
+      const lines = [head.join('\t')];
+      weekBlocks.forEach(function(w) {
+        w.students.forEach(function(e) {
+          const row = [e.studentId, e.textbookLevel, w.cycle, e.title, e.wordCount, e.annotatedText, e.importedAt];
+          if (withColours) {
+            ANN_COLOUR_KEYS.forEach(function(k) { row.push(e.colourCounts[k]); });
+            row.push(Object.keys(e.colours).sort().map(function(u) { return u + '=' + e.colours[u].colour + (e.colours[u].border ? '+border' : ''); }).join(', '));
+          }
+          lines.push(row.map(annTsvCell).join('\t'));
+        });
+      });
+      annSaveFile(lines.join('\r\n'), base + '.tsv', 'text/tab-separated-values;charset=utf-8');
+    }
+    const weekWord = weekBlocks.length === 1 ? '1 week' : weekBlocks.length + ' weeks';
+    showToast('Downloaded ' + entryCount + ' ' + (entryCount === 1 ? 'entry' : 'entries') + ' (' + weekWord + ')' + (failed ? ' — ' + failed + ' lookup(s) failed, try again for a complete file.' : '.'));
+  } catch (e) {
+    console.error('downloadAnnotations failed:', e);
+    showToast('Something went wrong — see browser console for details.');
+  } finally {
+    btn.disabled = false; btn.textContent = origLabel;
+    hideLoading();
+  }
 }
 
 async function copyTextToClipboard(text, successMsg) {
