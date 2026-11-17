@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.31 — download annotations (with or without colour coding)</div>
+      <div class="version-tag">v4.32 — Test Control: absence ticks stay put</div>
     </div>
   </div>
 
@@ -4340,6 +4340,11 @@ const TEST_CONTROL_POLL_MS = 4000;
 // While it's above zero, refreshTestControl() refuses to apply what it
 // fetches — see the comment on refreshTestControl for why this exists.
 let testControlMutating = 0;
+// Bumped every time a write STARTS. A poll remembers the value it saw when
+// it began and throws its result away if the number has moved — that also
+// catches a write that started AND finished while the poll was still out,
+// which testControlMutating alone (already back to 0 by then) could not.
+let testControlWriteSeq = 0;
 
 async function loadTestControl() {
   const grid = document.getElementById('test-roster-grid');
@@ -4382,6 +4387,7 @@ async function refreshTestControl() {
   // resolves and drop the result if a write has since begun, rather than
   // let stale data overwrite what the write just set.
   if (testControlMutating > 0) return;
+  const seqAtStart = testControlWriteSeq;
   try {
     // silent: true — this is a background poll, not a user-initiated
     // action, so it must not flash the full-screen loading overlay every
@@ -4390,7 +4396,7 @@ async function refreshTestControl() {
       api('quiz', { action: 'getTestControl', classId: currentClassId }, { silent: true }),
       api('forum', { action: 'getRoster', classId: currentClassId }, { silent: true })
     ]);
-    if (testControlMutating > 0) return;
+    if (testControlMutating > 0 || testControlWriteSeq !== seqAtStart) return;
     if (!ctrl.ok) return;
     testControlCache = ctrl;
     testControlRosterCache = rosterResult.roster || [];
@@ -4477,6 +4483,7 @@ async function toggleAbsent(studentNumber, absent) {
   // this with stale data while the write is still in flight. Rolls back and
   // alerts only if the server call actually fails.
   testControlMutating++;
+  testControlWriteSeq++;
   const prevAbsent = new Set(testControlCache.absentStudentNumbers || []);
   const nextAbsent = new Set(prevAbsent);
   if (absent) nextAbsent.add(studentNumber); else nextAbsent.delete(studentNumber);
@@ -4500,6 +4507,7 @@ async function toggleAbsent(studentNumber, absent) {
 async function doStartQuiz() {
   if (!confirm('Start the quiz? Students will be able to begin.')) return;
   testControlMutating++;
+  testControlWriteSeq++;
   try {
     const result = await api('quiz', { action: 'startQuiz', classId: currentClassId });
     if (!result.ok) { alert(result.error || "Couldn't start."); return; }
@@ -4510,6 +4518,7 @@ async function doStartQuiz() {
 async function doStopQuiz() {
   if (!confirm('Force end the quiz? All waiting (non-absent) students will see their results immediately.')) return;
   testControlMutating++;
+  testControlWriteSeq++;
   try {
     const result = await api('quiz', { action: 'stopQuiz', classId: currentClassId });
     if (!result.ok) { alert(result.error || "Couldn't stop."); return; }
@@ -4520,6 +4529,7 @@ async function doStopQuiz() {
 async function doResetTestControl() {
   if (!confirm('Reset Test Control? This clears all login/submission tracking for a new week.')) return;
   testControlMutating++;
+  testControlWriteSeq++;
   try {
     const result = await api('quiz', { action: 'resetTestControl', classId: currentClassId });
     if (!result.ok) { alert(result.error || "Couldn't reset."); return; }
@@ -4530,6 +4540,7 @@ async function doResetTestControl() {
 async function doClearSubmitted() {
   if (!confirm('Clear submitted results? This allows ALL students to retake the quiz. Only do this before starting a new week.')) return;
   testControlMutating++;
+  testControlWriteSeq++;
   try {
     const result = await api('quiz', { action: 'clearSubmitted', classId: currentClassId });
     if (!result.ok) { alert(result.error || "Couldn't clear."); return; }
