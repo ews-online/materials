@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.3 — Comments: this week only + names</div>
+      <div class="version-tag">v4.32.4 — Notepad: session subtitles + multi-day sessions</div>
     </div>
   </div>
 
@@ -5170,7 +5170,10 @@ function npNow() { return Date.now() + npSkew; }
 function npNoteSkew(r) { if (r && r.serverNow) { const t = new Date(r.serverNow).getTime(); if (!isNaN(t)) npSkew = t - Date.now(); } }
 function npTime(iso) { return iso ? new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }) : ''; }
 function npDate(iso) { return iso ? new Date(iso).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) : ''; }
-function npLeft(sec) { sec = Math.max(0, Math.floor(sec)); const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); }
+// v4.32.4: close time with its date when the session ends on another day.
+function npSpan(s) { return npTime(s.openAt) + '–' + (npLocalDate(new Date(s.openAt)) !== npLocalDate(new Date(s.closeAt)) ? npDate(s.closeAt) + ' ' : '') + npTime(s.closeAt); }
+function npSubHtml(s) { return s.subtitle ? '<div class="dim" style="font-size:12.5px;margin-top:2px">' + esc(s.subtitle) + '</div>' : ''; }
+function npLeft(sec) { sec = Math.max(0, Math.floor(sec)); if (sec >= 86400) return Math.floor(sec / 86400) + 'd ' + Math.floor(sec % 86400 / 3600) + 'h'; const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0'); }
 function npAgo(iso) { if (!iso) return '—'; const s = Math.max(0, Math.round((npNow() - new Date(iso).getTime()) / 1000)); return s < 60 ? s + 's ago' : Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') + ' ago'; }
 function npLocalDate(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function npLocalTime(d) { return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
@@ -5250,10 +5253,11 @@ function npBannerHtml(showWriting) {
     const s = o.openSession;
     const extended = s.plannedCloseAt && s.closeAt !== s.plannedCloseAt;
     return '<div class="np-live-banner" id="np-banner"><span class="np-dot" aria-hidden="true"></span>' +
-      '<div><div class="np-k">Session ' + s.no + ' · open now</div><div style="font-size:14px;font-weight:600">Started ' + npTime(s.openAt) + ' · closes ' + npTime(s.closeAt) + (extended ? ' (extended)' : '') + '</div></div>' +
+      '<div><div class="np-k">Session ' + s.no + ' · open now</div><div style="font-size:14px;font-weight:600">Started ' + npTime(s.openAt) + ' · closes ' + (npLocalDate(new Date(s.openAt)) !== npLocalDate(new Date(s.closeAt)) ? npDate(s.closeAt) + ' ' : '') + npTime(s.closeAt) + (extended ? ' (extended)' : '') + '</div>' + npSubHtml(s) + '</div>' +
       '<div><div class="np-k">Time left</div><div class="np-v" id="np-time-left">' + npLeft((new Date(s.closeAt).getTime() - npNow()) / 1000) + '</div></div>' +
       (showWriting && npLiveData ? '<div><div class="np-k">Writing</div><div class="np-v">' + npLiveData.rows.filter(function(r) { return r.status === 'writing'; }).length + ' / ' + npLiveData.rows.length + '</div></div>' : '') +
       '<span class="spacer"></span><div class="np-btns">' +
+      '<button class="btn btn-ghost btn-sm" onclick="npEditSubtitle(\'' + s.id + '\')">Subtitle</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="npExtend(5)">+5 min</button>' +
       '<button class="btn btn-ghost btn-sm" onclick="npExtend(10)">+10 min</button>' +
       '<button class="btn btn-danger btn-sm" onclick="npEndNow()">■ End now</button></div></div>';
@@ -5261,8 +5265,9 @@ function npBannerHtml(showWriting) {
   const n = o.nextSession;
   return '<div class="np-live-banner off"><span class="np-dot" aria-hidden="true"></span>' +
     '<div><div class="np-k">No session open</div><div style="font-size:14px;font-weight:600">' +
-    (n ? 'Next scheduled: Session ' + n.no + ' · ' + npDate(n.openAt) + ' · ' + npTime(n.openAt) + '–' + npTime(n.closeAt) : 'Nothing scheduled — add a session below, or start one now.') + '</div></div>' +
-    '<span class="spacer"></span><div class="np-btns"><label class="field-label" for="np-start-len" style="margin:0">Length</label>' +
+    (n ? 'Next scheduled: Session ' + n.no + ' · ' + npDate(n.openAt) + ' · ' + npSpan(n) + (n.subtitle ? ' · ' + esc(n.subtitle) : '') : 'Nothing scheduled — add a session below, or start one now.') + '</div></div>' +
+    '<span class="spacer"></span><div class="np-btns"><input class="text-input" id="np-start-sub" maxlength="200" placeholder="Subtitle (optional)" style="width:200px">' +
+    '<label class="field-label" for="np-start-len" style="margin:0">Length</label>' +
     '<select id="np-start-len">' + [20, 30, 40, 45, 60, 90].map(function(m) { return '<option value="' + m + '"' + (m === 40 ? ' selected' : '') + '>' + m + ' min</option>'; }).join('') + '</select>' +
     '<button class="btn btn-sm" style="background:var(--green)" onclick="npStartNow()">▶ Start now</button></div></div>';
 }
@@ -5284,7 +5289,8 @@ async function npRefreshAfterChange() {
 async function npStartNow() {
   const len = Number(document.getElementById('np-start-len').value);
   try {
-    const r = await npApi({ action: 'npStartNow', classId: currentClassId, minutes: len });
+    const subEl = document.getElementById('np-start-sub');
+    const r = await npApi({ action: 'npStartNow', classId: currentClassId, minutes: len, subtitle: subEl ? subEl.value.trim() : '' });
     showToast(r.movedScheduled ? 'Today’s scheduled session started now (' + len + ' min).' : 'Session started for ' + len + ' minutes.');
   } catch (e) { return; }
   await npLoadOverview();
@@ -5373,7 +5379,8 @@ function npRenderSessions() {
     if (s.id === npEditSessionId) {
       const od = new Date(s.openAt), cd = new Date(s.closeAt);
       return '<tr><td><b>Session ' + s.no + '</b></td><td><input type="date" id="np-e-date" value="' + npLocalDate(od) + '"></td>' +
-        '<td><input type="time" id="np-e-open" value="' + npLocalTime(od) + '"> – <input type="time" id="np-e-close" value="' + npLocalTime(cd) + '"></td><td></td><td></td>' +
+        '<td><input type="time" id="np-e-open" value="' + npLocalTime(od) + '"> – <input type="date" id="np-e-cdate" value="' + (npLocalDate(cd) !== npLocalDate(od) ? npLocalDate(cd) : '') + '" title="Close date (only if another day)"> <input type="time" id="np-e-close" value="' + npLocalTime(cd) + '">' +
+        '<div style="margin-top:4px"><input class="text-input" id="np-e-sub" maxlength="200" placeholder="Subtitle (optional)" value="' + esc(s.subtitle || '').replace(/"/g, '&quot;') + '" style="width:100%"></div></td><td></td><td></td>' +
         '<td class="np-btns"><button class="btn btn-sm" onclick="npSaveEdit(\'' + s.id + '\')">Save</button><button class="btn btn-ghost btn-sm" onclick="npEditSession(null)">Cancel</button></td></tr>';
     }
     const extended = s.plannedCloseAt && s.closeAt !== s.plannedCloseAt && !s.endedEarly;
@@ -5382,8 +5389,8 @@ function npRenderSessions() {
     const handed = s.state === 'scheduled' ? '<span class="dim">—</span>' : s.handedIn + ' / ' + o.rosterCount;
     const actions = s.state === 'scheduled'
       ? '<button class="btn btn-ghost btn-sm" onclick="npEditSession(\'' + s.id + '\')">Edit</button><button class="btn btn-ghost btn-sm" onclick="npDeleteSession(\'' + s.id + '\',' + s.no + ')">Remove</button>'
-      : (s.state === 'open' ? '<button class="btn btn-ghost btn-sm" onclick="npShowTab(\'live\')">Live</button>' : '<button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + a.id + '\')">Drafts</button>');
-    return '<tr class="' + (s.state === 'open' ? 'np-current' : '') + '"><td>' + (s.state === 'open' ? '<b>Session ' + s.no + '</b>' : 'Session ' + s.no) + '</td><td>' + npDate(s.openAt) + '</td><td>' + npTime(s.openAt) + '–' + npTime(s.closeAt) + notes + '</td><td>' + status + '</td><td class="num">' + handed + '</td><td class="np-btns">' + actions + '</td></tr>';
+      : (s.state === 'open' ? '<button class="btn btn-ghost btn-sm" onclick="npEditSubtitle(\'' + s.id + '\')">Subtitle</button><button class="btn btn-ghost btn-sm" onclick="npShowTab(\'live\')">Live</button>' : '<button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + a.id + '\')">Drafts</button>');
+    return '<tr class="' + (s.state === 'open' ? 'np-current' : '') + '"><td>' + (s.state === 'open' ? '<b>Session ' + s.no + '</b>' : 'Session ' + s.no) + '</td><td>' + npDate(s.openAt) + '</td><td>' + npSpan(s) + notes + npSubHtml(s) + '</td><td>' + status + '</td><td class="num">' + handed + '</td><td class="np-btns">' + actions + '</td></tr>';
   }).join('');
   // Suggest the next slot: a week after the latest session, same times.
   const last = o.sessions[o.sessions.length - 1];
@@ -5401,24 +5408,37 @@ function npRenderSessions() {
     '<div class="card"><h3>Add a session</h3><div class="np-row">' +
     '<div class="field"><label class="field-label" for="np-n-date">Date</label><input class="text-input" id="np-n-date" type="date" value="' + sd + '"></div>' +
     '<div class="field"><label class="field-label" for="np-n-open">Opens</label><input class="text-input" id="np-n-open" type="time" value="' + so + '"></div>' +
+    '<div class="field"><label class="field-label" for="np-n-cdate">Close date (only if another day)</label><input class="text-input" id="np-n-cdate" type="date" value=""></div>' +
     '<div class="field"><label class="field-label" for="np-n-close">Closes</label><input class="text-input" id="np-n-close" type="time" value="' + sc + '"></div>' +
+    '<div class="field" style="flex:1 1 240px"><label class="field-label" for="np-n-sub">Subtitle (what to focus on)</label><input class="text-input" id="np-n-sub" maxlength="200" placeholder="e.g. Add a conclusion"></div>' +
     '<div class="field" style="flex:0 0 auto;min-width:0"><button class="btn" onclick="npAddSession()">+ Add session</button></div></div></div>';
   if (o.openSession) npStartClock();
 }
-function npReadTimes(dId, oId, cId) {
+function npReadTimes(dId, oId, cId, cdId, subId) {
   const d = document.getElementById(dId).value, op = document.getElementById(oId).value, cl = document.getElementById(cId).value;
+  const cdEl = cdId && document.getElementById(cdId), cd = (cdEl && cdEl.value) || d;
   if (!d || !op || !cl) { showToast('Enter a date, an open time and a close time.'); return null; }
-  return { openAt: new Date(d + 'T' + op).toISOString(), closeAt: new Date(d + 'T' + cl).toISOString() };
+  const subEl = subId && document.getElementById(subId);
+  return { openAt: new Date(d + 'T' + op).toISOString(), closeAt: new Date(cd + 'T' + cl).toISOString(), subtitle: subEl ? subEl.value.trim() : '' };
+}
+// v4.32.4: change the subtitle of any session, even while it is open.
+async function npEditSubtitle(id) {
+  const s = (npOverview.sessions || []).find(function(x) { return x.id === id; }) || npOverview.openSession;
+  const v = window.prompt('Subtitle for Session ' + (s ? s.no : '') + ' (students see it at the top of the notepad). Leave empty to remove it.', s && s.subtitle || '');
+  if (v === null) return;
+  try { await npApi({ action: 'npUpdateSession', sessionId: id, subtitleOnly: true, subtitle: v.trim() }); } catch (e) { return; }
+  showToast('Subtitle saved — students see it within 30 seconds.');
+  await npLoadOverview(); npShowTab(npTab, false);
 }
 async function npAddSession() {
-  const t = npReadTimes('np-n-date', 'np-n-open', 'np-n-close'); if (!t) return;
+  const t = npReadTimes('np-n-date', 'np-n-open', 'np-n-close', 'np-n-cdate', 'np-n-sub'); if (!t) return;
   try { await npApi(Object.assign({ action: 'npAddSession', assignmentId: npOverview.active.id }, t)); } catch (e) { return; }
   showToast('Session added.');
   await npLoadOverview(); npRenderSessions();
 }
 function npEditSession(id) { npEditSessionId = id; npRenderSessions(); }
 async function npSaveEdit(id) {
-  const t = npReadTimes('np-e-date', 'np-e-open', 'np-e-close'); if (!t) return;
+  const t = npReadTimes('np-e-date', 'np-e-open', 'np-e-close', 'np-e-cdate', 'np-e-sub'); if (!t) return;
   try { await npApi(Object.assign({ action: 'npUpdateSession', sessionId: id }, t)); } catch (e) { return; }
   npEditSessionId = null; showToast('Session updated.');
   await npLoadOverview(); npRenderSessions();
