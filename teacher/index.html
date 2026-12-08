@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.5 — Student hub: show/hide tiles per class</div>
+      <div class="version-tag">v4.32.6 — Notepad: delete sessions/assignments, reorder sessions</div>
     </div>
   </div>
 
@@ -5348,7 +5348,7 @@ function npRenderAssignment() {
       '<span class="np-pill np-p-green">● Active · ' + a.sessionCount + ' session' + (a.sessionCount === 1 ? '' : 's') + '</span></div>' +
       npAssignmentFields(a) +
       '<div class="np-btns" style="margin-top:18px;justify-content:space-between"><button class="btn" onclick="npSaveAssignment(\'' + a.id + '\')">Save changes</button>' +
-      '<button class="btn btn-ghost" onclick="npFinishAssignment()">Finish assignment…</button></div></div>';
+      '<span class="np-btns"><button class="btn btn-ghost" onclick="npFinishAssignment()">Finish assignment…</button><button class="btn btn-danger" onclick="npDeleteAssignment(\'' + a.id + '\')">Delete…</button></span></div></div>';
   } else {
     html += '<div class="card"><h3>New assignment</h3><p class="np-sub">One assignment per class at a time. Students see the name and instructions at the top of their notepad.</p>' +
       npAssignmentFields(null) +
@@ -5363,7 +5363,7 @@ function npRenderAssignment() {
         const dates = x.firstOpenAt ? npDate(x.firstOpenAt) + ' – ' + (x.status === 'active' ? 'now' : npDate(x.lastCloseAt)) : '—';
         return '<tr><td>' + esc(x.name) + '</td><td class="num">' + x.sessionCount + '</td><td>' + dates + '</td><td>' +
           (x.status === 'active' ? '<span class="np-pill np-p-green">Active</span>' : '<span class="np-pill np-p-grey">Finished</span>') + '</td>' +
-          '<td><button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + x.id + '\')">Drafts</button></td></tr>';
+          '<td class="np-btns"><button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + x.id + '\')">Drafts</button><button class="btn btn-ghost btn-sm" onclick="npDeleteAssignment(\'' + x.id + '\')">Delete</button></td></tr>';
       }).join('') + '</tbody></table></div>';
   }
   html += '</div>';
@@ -5416,8 +5416,8 @@ function npRenderSessions() {
     const notes = (extended ? ' <span class="np-pill np-p-gold">extended</span>' : '') + (s.endedEarly ? ' <span class="np-pill np-p-gold">ended early</span>' : '') + (s.startedManually ? ' <span class="np-pill np-p-note">started in class</span>' : '');
     const handed = s.state === 'scheduled' ? '<span class="dim">—</span>' : s.handedIn + ' / ' + o.rosterCount;
     const actions = s.state === 'scheduled'
-      ? '<button class="btn btn-ghost btn-sm" onclick="npEditSession(\'' + s.id + '\')">Edit</button><button class="btn btn-ghost btn-sm" onclick="npDeleteSession(\'' + s.id + '\',' + s.no + ')">Remove</button>'
-      : (s.state === 'open' ? '<button class="btn btn-ghost btn-sm" onclick="npEditSubtitle(\'' + s.id + '\')">Subtitle</button><button class="btn btn-ghost btn-sm" onclick="npShowTab(\'live\')">Live</button>' : '<button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + a.id + '\')">Drafts</button>');
+      ? '<button class="btn btn-ghost btn-sm" title="Move up" onclick="npMoveSession(\'' + s.id + '\',\'up\')">↑</button><button class="btn btn-ghost btn-sm" title="Move down" onclick="npMoveSession(\'' + s.id + '\',\'down\')">↓</button><button class="btn btn-ghost btn-sm" onclick="npEditSession(\'' + s.id + '\')">Edit</button><button class="btn btn-ghost btn-sm" onclick="npDeleteSession(\'' + s.id + '\',' + s.no + ',false)">Remove</button>'
+      : (s.state === 'open' ? '<button class="btn btn-ghost btn-sm" onclick="npEditSubtitle(\'' + s.id + '\')">Subtitle</button><button class="btn btn-ghost btn-sm" onclick="npShowTab(\'live\')">Live</button>' : '<button class="btn btn-ghost btn-sm" onclick="npOpenDraftsFor(\'' + a.id + '\')">Drafts</button><button class="btn btn-ghost btn-sm" onclick="npDeleteSession(\'' + s.id + '\',' + s.no + ',true)">Delete</button>');
     return '<tr class="' + (s.state === 'open' ? 'np-current' : '') + '"><td>' + (s.state === 'open' ? '<b>Session ' + s.no + '</b>' : 'Session ' + s.no) + '</td><td>' + npDate(s.openAt) + '</td><td>' + npSpan(s) + notes + npSubHtml(s) + '</td><td>' + status + '</td><td class="num">' + handed + '</td><td class="np-btns">' + actions + '</td></tr>';
   }).join('');
   // Suggest the next slot: a week after the latest session, same times.
@@ -5464,6 +5464,19 @@ async function npAddSession() {
   showToast('Session added.');
   await npLoadOverview(); npRenderSessions();
 }
+// v4.32.6: ↑/↓ moves a session's subtitle (its focus) to the neighbouring slot; dates and times stay.
+async function npMoveSession(id, dir) {
+  try { await npApi({ action: 'npMoveSession', sessionId: id, dir: dir }); } catch (e) { return; }
+  await npLoadOverview(); npRenderSessions();
+}
+function npDeleteAssignment(id) {
+  const name = ((npOverview.assignments || []).find(function(x) { return x.id === id; }) || {}).name || 'this assignment';
+  npConfirm('Delete “' + name + '”?', 'The assignment, all its sessions and ALL students’ writing in it (drafts, versions, feedback) are deleted for good. This can’t be undone.', 'Delete assignment', true, async function() {
+    try { await npApi({ action: 'npDeleteAssignment', assignmentId: id }); } catch (e) { return; }
+    showToast('Assignment deleted.');
+    await npLoadOverview(); npShowTab('assignment', false);
+  });
+}
 function npEditSession(id) { npEditSessionId = id; npRenderSessions(); }
 async function npSaveEdit(id) {
   const t = npReadTimes('np-e-date', 'np-e-open', 'np-e-close', 'np-e-cdate', 'np-e-sub'); if (!t) return;
@@ -5471,8 +5484,10 @@ async function npSaveEdit(id) {
   npEditSessionId = null; showToast('Session updated.');
   await npLoadOverview(); npRenderSessions();
 }
-function npDeleteSession(id, no) {
-  npConfirm('Remove Session ' + no + '?', 'This scheduled session hasn’t started yet. Removing it can’t be undone.', 'Remove', true, async function() {
+function npDeleteSession(id, no, held) {
+  npConfirm((held ? 'Delete' : 'Remove') + ' Session ' + no + '?', held
+    ? 'This session has already happened. Its saved versions, hand-ins and writing counts are deleted. Students keep their current draft. This can’t be undone.'
+    : 'This scheduled session hasn’t started yet. Removing it can’t be undone.', held ? 'Delete' : 'Remove', true, async function() {
     try { await npApi({ action: 'npDeleteSession', sessionId: id }); } catch (e) { return; }
     showToast('Session removed.');
     await npLoadOverview(); npRenderSessions();
