@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.4 — Notepad: session subtitles + multi-day sessions</div>
+      <div class="version-tag">v4.32.5 — Student hub: show/hide tiles per class</div>
     </div>
   </div>
 
@@ -2588,7 +2588,35 @@ function renderSettings() {
     '<div class="toggle-row"><div><div class="tname">Picture / video</div><div class="tdesc">Allow photo uploads and YouTube links on posts.</div></div>' +
     '<label class="switch"><input type="checkbox" ' + (s.PictureEnabled ? 'checked' : '') + ' onchange="saveSettingsField(\'pictureEnabled\',this.checked)"><span class="slider"></span></label></div>' +
     '<div class="total-pts-note" style="padding:10px 0 0">Scaffold mode is controlled from the Scaffold tab; "Show untreatable errors" from the Grammar Analysis tab — both live with the features they affect.</div>' +
-    '</div>';
+    '</div>' + renderHubTilesCard(s);
+}
+
+
+// v4.32.5: which tiles this class's students see on the student hub.
+// Stored as ClassSettings.HiddenTools (comma list of tools switched off).
+const HUB_TILE_OPTIONS = [
+  ['typing', 'Typing Skills', ''],
+  ['forum', 'Weekly Forum & Feedback', 'Also controls the Grammar Analysis / Unit Submission tile.'],
+  ['quiz', 'Grammar Quiz', ''],
+  ['notepad', 'In-Class Notepad', '']
+];
+function renderHubTilesCard(s) {
+  const hidden = String(s.HiddenTools || '').split(',');
+  return '<div class="card"><h3>Student hub tiles — ' + esc(currentClassLabel) + '</h3>' +
+    '<div class="total-pts-note" style="padding:0 0 6px">Untick a tool to switch its tile off for this class. Students see it greyed out as \u201cNot available yet\u201d. Takes effect the next time they log in to the hub.</div>' +
+    HUB_TILE_OPTIONS.map(function(o) {
+      return '<div class="toggle-row"><div><div class="tname">' + esc(o[1]) + '</div>' + (o[2] ? '<div class="tdesc">' + esc(o[2]) + '</div>' : '') + '</div>' +
+        '<label class="switch"><input type="checkbox" class="hub-tile-cb" data-tool="' + o[0] + '" ' + (hidden.indexOf(o[0]) === -1 ? 'checked' : '') +
+        ' onchange="saveHubTiles()"><span class="slider"></span></label></div>';
+    }).join('') + '</div>';
+}
+async function saveHubTiles() {
+  const off = Array.prototype.slice.call(document.querySelectorAll('.hub-tile-cb'))
+    .filter(function(cb) { return !cb.checked; }).map(function(cb) { return cb.getAttribute('data-tool'); });
+  const result = await api('forum', { action: 'saveToolToggles', classId: currentClassId, hiddenTools: off.join(',') });
+  if (!result.ok) { alert(result.error || "Couldn't save. Is the new Forum Engine code deployed?"); return; }
+  forumClassData.settings.HiddenTools = result.hiddenTools;
+  showToast('Hub tiles saved');
 }
 
 // Comments and Replies now live behind one switch. Turning it off also turns
