@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.1 — Test Control: absence ticks stay put</div>
+      <div class="version-tag">v4.32.3 — Comments: this week only + names</div>
     </div>
   </div>
 
@@ -1728,6 +1728,13 @@ async function loadSubmissionsForWeek(week) {
   gradingSelections = {}; gradingAutoSelections = {}; gradingFeedbackDraft = {}; gradingSavedSet = {};
   currentGradingRubric = null; currentGradingSn = null;
   const result = await api('forum', { action: 'getSubmissionsForGrading', classId: currentClassId, week: week });
+  // v4.32.2: the engine sends a student's comments from ALL weeks; keep only
+  // comments on this week's posts, so the Comments auto-grade (count, 30 words,
+  // deadline) and the 'Comments made' list judge this week only.
+  if (result.ok && result.submissions) Object.keys(result.submissions).forEach(function(k) {
+    const sb = result.submissions[k];
+    if (sb && sb.commentsMade) sb.commentsMade = sb.commentsMade.filter(function(c) { return c.toPost !== '(unknown)'; });
+  });
   if (result.ok) gradingSubmissionsCache[week] = result;
   return result;
 }
@@ -1888,7 +1895,9 @@ async function renderGrading() {
         sub.groupMembers.map(function(n) { return '<span class="group-pill">' + esc(n) + '</span>'; }).join('') + '</div>'
       : '';
     const receivedHtml = sub.commentsReceived.length ? sub.commentsReceived.map(function(c) {
-      const cAuthor = subResult.roster.find(function(r) { return r.studentId === c.from || r.studentNumber === c.from; });
+      // v4.32.3: engine sends the commenter's StudentId (stu_…); look the name up in the class roster.
+      const cAuthor = subResult.roster.find(function(r) { return r.studentId === c.from || r.studentNumber === c.from; }) ||
+        (function() { const m = (forumClassData.roster || []).find(function(r) { return r.StudentId === c.from; }); return m ? { name: m.Name } : null; })();
       const cwc = wordCount(c.text);
       const replyHtml = c.reply
         ? '<div class="sub-reply"><div class="reply-label">↩ Their reply</div><div class="ct">' + esc(c.reply.text) + '</div><div class="cwc">' + wordCount(c.reply.text) + ' words · ' + formatTs(c.reply.createdAt) + '</div></div>'
@@ -1897,13 +1906,19 @@ async function renderGrading() {
         '<div class="sub-comment-body"><div class="cn">' + esc(cAuthor ? cAuthor.name : c.from) + ' <span class="ts">' + formatTs(c.createdAt) + '</span></div>' +
         '<div class="ct">' + esc(c.text) + '</div><div class="cwc">' + cwc + ' words</div>' + replyHtml + '</div></div>';
     }).join('') : '<div class="empty-note">No comments received.</div>';
+    // v4.32.3: name of the groupmate whose post was commented on (matched by this week's post title).
+    function postOwnerName(title) {
+      const osn = Object.keys(subResult.submissions).find(function(k) { return k !== String(sn) && subResult.submissions[k] && subResult.submissions[k].title === title; });
+      const o = osn ? subResult.roster.find(function(r) { return String(r.studentNumber) === String(osn); }) : null;
+      return o ? o.name : '';
+    }
     const madeHtml = sub.commentsMade.length ? sub.commentsMade.map(function(c) {
       const cwc = wordCount(c.text);
       const replyHtml = c.reply
         ? '<div class="sub-reply"><div class="reply-label">↩ Groupmate\u2019s reply</div><div class="ct">' + esc(c.reply.text) + '</div><div class="cwc">' + wordCount(c.reply.text) + ' words · ' + formatTs(c.reply.createdAt) + '</div></div>'
         : '';
       return '<div class="sub-comment"><div class="avatar" style="background:var(--paper-3);color:var(--ink-mute)">→</div>' +
-        '<div class="sub-comment-body"><div class="cn">On: "' + esc(c.toPost) + '" <span class="ts">' + formatTs(c.createdAt) + '</span></div>' +
+        '<div class="sub-comment-body"><div class="cn">On ' + esc(postOwnerName(c.toPost) ? postOwnerName(c.toPost) + '\u2019s post' : 'post') + ': "' + esc(c.toPost) + '" <span class="ts">' + formatTs(c.createdAt) + '</span></div>' +
         '<div class="ct">' + esc(c.text) + '</div><div class="cwc">' + cwc + ' words</div>' + replyHtml + '</div></div>';
     }).join('') : '<div class="empty-note">No comments made on groupmates.</div>';
 
