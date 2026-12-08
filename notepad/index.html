@@ -47,6 +47,7 @@ header.topbar{display:flex;align-items:center;justify-content:space-between;gap:
 .session-stamp{flex-shrink:0;width:64px;height:64px;border-radius:50%;border:2px solid var(--postal-blue);color:var(--postal-blue);display:flex;flex-direction:column;align-items:center;justify-content:center;transform:rotate(7deg);font-family:var(--f-mono);}
 .session-stamp .s1{font-size:0.56rem;letter-spacing:0.06em;}
 .session-stamp .s2{font-size:1.3rem;font-weight:600;line-height:1;}
+.np-subtitle{font-size:1rem;font-weight:600;margin-top:6px;overflow-wrap:anywhere;}
 .carry{font-size:0.82rem;color:var(--ink-soft);margin-top:8px;}
 
 .prompt-card{border-left:3px solid var(--gold);}
@@ -159,7 +160,7 @@ header.topbar{display:flex;align-items:center;justify-content:space-between;gap:
    ==================================================================== */
 const NOTEPAD_ENGINE_URL = 'https://script.google.com/macros/s/AKfycbzi2QzGBPfpGq8f-C6iy3n8vbdQ0ceM1VpZpvLhcOiuQ1I4B7ZlTD0aAgT5Xqo3FcKWpA/exec';
 const FORUM_ENGINE_URL = 'https://script.google.com/macros/s/AKfycbw5J9WRH-wsUVkFLaTI18MBMnjv3K8WHdF3l7_GwtXTADyHPheHDxHt8E4sqbGxXz8M/exec';
-const APP_VERSION = 'v1.0 — 2026-11-02';
+const APP_VERSION = 'v1.1 — 2026-12-08';
 
 const TICK_MS = 30000;          // check-in with the server while writing
 const AUTOSAVE_MIN_MS = 55000;  // save at most about once a minute, only when changed
@@ -189,6 +190,7 @@ function fmtWhen(iso){
 }
 function fmtLeft(sec){
   sec = Math.max(0, Math.floor(sec));
+  if(sec >= 86400){ const d = Math.floor(sec / 86400), hh = Math.floor(sec % 86400 / 3600); return d + 'd ' + hh + 'h'; }
   const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
   return (h ? h + ':' + String(m).padStart(2,'0') : m) + ':' + String(s).padStart(2,'0');
 }
@@ -322,6 +324,7 @@ function assignHead(sessionNo, carry){
     <div style="min-width:0">
       <div class="eyebrow">${esc(me.classLabel || 'EWS')} · Assignment</div>
       <div class="assign-title">${esc(a.name)}</div>
+      ${sessionNo && state.session && state.session.subtitle ? `<div class="np-subtitle">${esc(state.session.subtitle)}</div>` : ''}
       ${carry ? `<div class="carry">${carry}</div>` : ''}
     </div>
     ${sessionNo ? `<div class="session-stamp" aria-label="Session ${sessionNo}"><span class="s1">SESSION</span><span class="s2">${String(sessionNo).padStart(2,'0')}</span></div>` : ''}
@@ -453,13 +456,14 @@ function renderWriting(){
   const carry = s.no > 1 || r.wordsAtStart > 0
     ? `Continuing from Session ${s.no - 1 || 1} · ${r.wordsAtStart} words so far`
     : 'First session — start writing below';
+  const closeNote = isMultiDay() ? ` · Open until ${esc(fmtWhen(s.closeAt))}` : '';
   // Writing-process counts survive a reload (and a change of computer).
   stats = newStats();
   const local = lsGet(statsKey()) || {};
   Object.keys(stats).forEach(k => { stats[k] = Math.max(Number(local[k]) || 0, Number((r.stats || {})[k]) || 0); });
 
   $('#main').innerHTML = `<div class="stack">
-    ${assignHead(s.no, carry)}
+    ${assignHead(s.no, carry + closeNote)}
     ${feedbackCard()}
     ${promptCard(s.no === 1 && !r.wordsAtStart)}
     <div class="page-wrap">
@@ -619,7 +623,23 @@ async function saveNow(manual, final){
 }
 
 /* ── closing: Save & leave, or the close time ─────────────────────── */
+function isMultiDay(){ const s = state.session; return !!(s && (s.multiDay || new Date(s.closeAt) - new Date(s.openAt) > 4 * 3600 * 1000)); }
+async function leaveMultiDay(){
+  const r = await saveNow(true);
+  if(!r || !r.ok){ toast('Not saved yet — please try again.'); return; }
+  stopAll(); mode = 'none';
+  $('#main').innerHTML = `<div class="stack">${assignHead(state.session.no)}<div class="card center-card">
+    <div class="big-icon" style="background:var(--ok)">✓</div><h2>Saved</h2>
+    <p>You can come back and keep writing until ${esc(fmtWhen(state.session.closeAt))}.</p>
+    <p class="jp">保存しました。締め切りまでいつでも続きを書けます。</p>
+    <button class="btn btn-primary" style="margin-top:16px" onclick="start()">Keep writing</button></div></div>`;
+}
 function confirmLeave(){
+  if(isMultiDay()){
+    showModal('📄', 'Save and leave for now?', 'Your writing will be saved. You can come back any time before ' + fmtWhen(state.session.closeAt) + '. / 保存します。締め切りまで、また続きを書けます。',
+      [{ label:'Keep writing', cls:'btn-ghost', fn: closeModal }, { label:'Save & leave', cls:'btn-primary', fn: () => { closeModal(); leaveMultiDay(); } }]);
+    return;
+  }
   showModal('📄', 'Hand in for today?', "Your writing will be saved and the notepad will close. You can't open it again until the next session. / 保存して提出します。次の授業まで開けません。",
     [{ label:'Keep writing', cls:'btn-ghost', fn: closeModal }, { label:'Save & leave', cls:'btn-primary', fn: () => { closeModal(); closeNotepad('leave'); } }]);
 }
