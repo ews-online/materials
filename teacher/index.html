@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.6 — Notepad: delete sessions/assignments, reorder sessions</div>
+      <div class="version-tag">v4.32.7 — Moodle report: one cell per column when pasted</div>
     </div>
   </div>
 
@@ -1747,6 +1747,15 @@ async function loadSubmissionsForWeek(week) {
 // Excel; a stray real tab or newline inside a cell's own content would
 // silently split that one student across two rows/columns instead of
 // landing in a single cell.
+// v4.32.7: one Moodle cell = one line of text with no tabs. Removes tabs,
+// CR/LF (incl. Windows \r\n and a lone \r, which the report textarea turns
+// into a real line break), Unicode line/paragraph separators and other
+// control characters. keepBreaks=true turns line breaks into <br>.
+function moodleCell(s, keepBreaks) {
+  return String(s == null ? '' : s)
+    .replace(/\r\n|[\r\n\u2028\u2029\u0085\u000B\u000C]/g, keepBreaks ? '<br>' : ' ')
+    .replace(/[\t\u0000-\u001F\u007F]/g, ' ');
+}
 function moodleReportRows() {
   const subResult = gradingSubmissionsCache[gradingWeek];
   if (!subResult) return null;
@@ -1769,10 +1778,10 @@ function moodleReportRows() {
       const critMax = crit.tiers.length ? Math.max.apply(null, crit.tiers.map(function(t) { return Number(t.points) || 0; })) : 0;
       max += critMax;
       const tierIdx = saved[crit.id] !== undefined ? saved[crit.id] : (session[crit.id] !== undefined ? session[crit.id] : null);
-      if (tierIdx === null || tierIdx === undefined || !crit.tiers[tierIdx]) return '<li>' + crit.name + ': Not graded</li>';
+      if (tierIdx === null || tierIdx === undefined || !crit.tiers[tierIdx]) return '<li>' + moodleCell(crit.name) + ': Not graded</li>';
       const pts = Number(crit.tiers[tierIdx].points) || 0;
       total += pts;
-      return '<li>' + crit.name + ': ' + crit.tiers[tierIdx].label + ' = ' + pts + ' points</li>';
+      return '<li>' + moodleCell(crit.name) + ': ' + moodleCell(crit.tiers[tierIdx].label) + ' = ' + pts + ' points</li>';
     }).join('');
     // Colour follows the TOTAL only (60+ green, under 60 red) — not
     // per-criterion — so a passing total never sits under a wall of red
@@ -1791,9 +1800,10 @@ function moodleReportRows() {
     // week was opened (saveGrade also updates that copy now) — before, a
     // report made straight after grading had no comments until a reload.
     const feedbackText = String(gradingFeedbackDraft[sn] !== undefined ? gradingFeedbackDraft[sn] : (sub.savedFeedback || '')).trim();
-    const feedbackHtml = feedbackText ? '<p>' + esc(feedbackText).replace(/\n/g, '<br>') + '</p>' : '';
-    const html = '<p><strong>' + esc(r.name) + '</strong></p><p style="color:' + totalColor + '"><strong>Total: ' + total + ' / ' + max + '</strong></p><ul>' + criterionItems + '</ul>' + feedbackHtml;
-    return total + '\t' + html;
+    const feedbackHtml = feedbackText ? '<p>' + moodleCell(esc(feedbackText), true) + '</p>' : '';
+    const html = '<p><strong>' + esc(moodleCell(r.name)) + '</strong></p><p style="color:' + totalColor + '"><strong>Total: ' + total + ' / ' + max + '</strong></p><ul>' + criterionItems + '</ul>' + feedbackHtml;
+    // Last safety net: nothing that could start a new cell or row survives.
+    return total + '\t' + moodleCell(html);
   });
 }
 
@@ -1808,8 +1818,31 @@ function doGenerateMoodleReport() {
     '<button class="btn btn-ghost btn-sm" onclick="copyMoodleReport()">📋 Copy to clipboard</button></div>' +
     '<textarea id="moodleReportText" rows="10" readonly style="font-family:monospace;font-size:11px">' + esc(rows.join('\n')) + '</textarea>';
 }
-function copyMoodleReport() {
-  copyTextToClipboard(document.getElementById('moodleReportText').value, 'Copied — paste into Excel starting at the Score column.');
+// v4.32.7: copies the plain tab-separated text AND an HTML table with exactly
+// two cells per student. Excel and Google Sheets paste the table cell by cell,
+// so the feedback can never spill into extra columns (Excel otherwise reuses
+// any delimiters last set in Text to Columns, e.g. space or comma). The
+// feedback HTML is escaped inside the table, so it lands as the same raw text.
+async function copyMoodleReport() {
+  const rows = moodleReportRows();
+  const text = rows ? rows.join('\n') : document.getElementById('moodleReportText').value;
+  const msg = 'Copied — paste into Excel starting at the Score column.';
+  if (!rows || typeof ClipboardItem === 'undefined' || !navigator.clipboard || !navigator.clipboard.write) {
+    copyTextToClipboard(text, msg); return;
+  }
+  const table = '<table>' + rows.map(function(row) {
+    const i = row.indexOf('\t');
+    return '<tr><td>' + esc(row.slice(0, i)) + '</td><td>' + esc(row.slice(i + 1)) + '</td></tr>';
+  }).join('') + '</table>';
+  try {
+    await navigator.clipboard.write([new ClipboardItem({
+      'text/plain': new Blob([text], { type: 'text/plain' }),
+      'text/html': new Blob(['<html><body>' + table + '</body></html>'], { type: 'text/html' })
+    })]);
+    showToast(msg);
+  } catch (e) {
+    copyTextToClipboard(text, msg);
+  }
 }
 
 function getSelections(sn, rubric, sub, week, schedule) {
