@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.7 — Moodle report: one cell per column when pasted</div>
+      <div class="version-tag">v4.32.8 — Grammar Quiz: export quiz data for analysis</div>
     </div>
   </div>
 
@@ -603,6 +603,7 @@
       <button onclick="showQuizSub('flags')" id="quiz-nav-flags">Flags</button>
       <button onclick="showQuizSub('grades')" id="quiz-nav-grades">Grades</button>
       <button onclick="showQuizSub('qb')" id="quiz-nav-qb">Question Bank</button>
+      <button onclick="showQuizSub('export')" id="quiz-nav-export">Export</button>
     </div>
 
     <div id="quiz-sub-units">
@@ -706,6 +707,19 @@
           <button class="btn btn-ghost btn-sm" onclick="downloadQuizMoodleCsv()">⬇ Download Moodle CSV</button>
         </div>
         <div id="grades-table" style="margin-top:14px"><div class="empty-note">Loading…</div></div>
+      </div>
+    </div>
+
+    <div id="quiz-sub-export" style="display:none">
+      <div class="card">
+        <h3>Export quiz data</h3>
+        <p style="font-size:12px;color:var(--ink-mute);margin-bottom:12px">Downloads one ZIP of CSV files for analysing the semester: units entered and studied each week (and who chose them), quiz scores per unit and part, pass/fail, review-cycle state, every answer, and each student’s studied units. Students are listed by <b>StudentId</b> only (no names or numbers), and <b>Week</b> is the same week number as the blog annotations, so the files join with <i>Download annotations</i>. Read-only: nothing is changed.</p>
+        <div style="display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap">
+          <div><label class="field-label" style="margin-bottom:6px" for="quiz-export-scope">Classes</label>
+            <select id="quiz-export-scope"><option value="this">This class</option><option value="ALL">All classes</option></select></div>
+          <button class="btn" id="quiz-export-btn" onclick="downloadQuizExport()">⬇ Export quiz data</button>
+        </div>
+        <div id="quiz-export-result" style="margin-top:12px;font-size:12px;color:var(--ink-mute)"></div>
       </div>
     </div>
 
@@ -4005,7 +4019,7 @@ function showQuizSub(name) {
   // auto-refresh — it's the thing that was quietly never starting at all
   // before this fix, but once it exists it also needs to actually stop.
   if (name !== 'control') stopTestControlPolling();
-  ['units', 'grading', 'preview', 'control', 'flags', 'grades', 'qb'].forEach(function(n) {
+  ['units', 'grading', 'preview', 'control', 'flags', 'grades', 'qb', 'export'].forEach(function(n) {
     document.getElementById('quiz-sub-' + n).style.display = n === name ? 'block' : 'none';
     document.getElementById('quiz-nav-' + n).classList.toggle('active', n === name);
   });
@@ -5034,6 +5048,85 @@ async function downloadQuizMoodleCsv() {
   const a = document.createElement('a');
   a.href = url; a.download = currentClassId + '_QuizWeek' + week + '_Moodle.csv'; a.click();
   URL.revokeObjectURL(url);
+}
+
+/* ====================== QUIZ DATA EXPORT (2026-12-11) ====================== */
+// One read-only Quiz Engine call (exportQuizData) -> ZIP of CSVs + README.
+const QUIZ_EXPORT_README = [
+  'Quiz data export',
+  '',
+  'Join key with the blog annotation download: StudentId + Week (+ ClassId). Week = blog/annotation week;',
+  'the unit a student picks from blog N feedback is quizzed as week N. Units carry their book letter (B12, I14),',
+  'the same form as the annotation marks. TextbookLevel = the roster setting now (not per week).',
+  '',
+  'quiz_weekly.csv  one row per class / student / week with any unit or quiz data',
+  '  UnitEntry = what is in the Units tab (bare numbers; 0 = review only).',
+  '  UnitEntrySource = student (matches the unit the student submitted on the blog feedback page) /',
+  '    teacher (typed or changed in the Units tab) / teacher (review only) / student (not in quiz unit list).',
+  '  StudentChoice / StudentReason / StudentChoiceAt = the student\'s own submission (Forum).',
+  '  NewUnits / ReviewUnits = units in the generated quiz. Review units are picked by the system (review cycle).',
+  '  EntryUnitsAlreadyStudied = entered units the quiz treated as review because they were studied before.',
+  '  ReviewPoolSize = studied units with questions available for review before this week;',
+  '  ReviewedInCycleBefore = how many of them were already reviewed in the current cycle;',
+  '  ReviewCycleRestarted = the cycle ran out and started again while picking this week\'s review units.',
+  '  Score / Questions use the CURRENT scores (after approved flags). A two-blank item counts as 1 question.',
+  '  NewPassed / ReviewPassed are recomputed from current scores (new unit pass = 6/10, review = 3/5);',
+  '  StoredNewPassed / StoredReviewPassed = what was saved at submission (before flag corrections).',
+  '  QuizPoints = 20 new + 20 review. BonusAttempt = 2 new units; BonusEarned = both passed.',
+  '',
+  'quiz_units.csv   one row per unit part in each quiz (PartScore, UnitScore, UnitPassMark, UnitPassed).',
+  'quiz_answers.csv one row per question answered (QIndex = position in the quiz; flag columns if flagged).',
+  'studied_units.csv units counted as studied for each student (Forum StudiedSet), incl. earlier semesters',
+  '  (Source + FirstStudiedWeek).',
+  '',
+  'Not stored by the system, so not in the export: per-question answers of quizzes that were never submitted,',
+  'and the time taken per question.'
+].join('\r\n');
+
+function quizExportCsv(table) {
+  return '﻿' + table.map(function(row) {
+    return row.map(function(v) {
+      let s = String(v == null ? '' : v).replace(/\r\n|\r/g, '\n');
+      // A leading space stops Excel/Sheets reading answers like "- / \u30fc" or "=..." as formulas.
+      if (/^[=+\-@]/.test(s) && isNaN(Number(s))) s = ' ' + s;
+      return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }).join(',');
+  }).join('\r\n');
+}
+
+async function downloadQuizExport() {
+  const btn = document.getElementById('quiz-export-btn');
+  const out = document.getElementById('quiz-export-result');
+  const scope = document.getElementById('quiz-export-scope').value === 'ALL' ? 'ALL' : currentClassId;
+  if (!scope) { showToast('Pick a class first.'); return; }
+  if (!window.JSZip) { showToast('Libraries loading — try again in a moment.'); return; }
+  btn.disabled = true; out.textContent = 'Reading every week’s quiz data (can take up to a minute)…';
+  try {
+    showLoading('Exporting quiz data\u2026');
+    const r = await api('quiz', { action: 'exportQuizData', classId: scope }, { silent: true });
+    const t = r.tables || {};
+    const zip = new JSZip();
+    const stamp = new Date().toISOString().slice(0, 10);
+    const base = (scope === 'ALL' ? 'AllClasses' : scope) + '_quiz-data_' + stamp;
+    zip.file(base + '/quiz_weekly.csv', quizExportCsv(t.weekly || []));
+    zip.file(base + '/quiz_units.csv', quizExportCsv(t.units || []));
+    zip.file(base + '/quiz_answers.csv', quizExportCsv(t.answers || []));
+    zip.file(base + '/studied_units.csv', quizExportCsv(t.studied || []));
+    zip.file(base + '/README.txt', QUIZ_EXPORT_README + '\r\n\r\nExported ' + (r.exportedAt || '') + ' (Asia/Tokyo), scope ' + r.scope + ', engine ' + (r.backendVersion || '') + (r.note ? '\r\nNOTE: ' + r.note : ''));
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = base + '.zip'; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+    const n = function(x) { return Math.max(0, (x || []).length - 1); };
+    out.textContent = 'Downloaded ' + base + '.zip — ' + n(t.weekly) + ' student-weeks, ' + n(t.answers) + ' answers, ' + n(t.studied) + ' studied units.' + (r.note ? ' NOTE: ' + r.note : '');
+  } catch (e) {
+    console.error('downloadQuizExport failed:', e);
+    out.textContent = 'Export failed: ' + (e.message || e) + (/unknown action|Unknown action/i.test(String(e.message)) ? ' — the Quiz Engine needs the new Code.gs (and a new deployment version).' : '');
+  } finally {
+    hideLoading();
+    btn.disabled = false;
+  }
 }
 
 /* ====================== QUESTION BANK EDITOR TAB ====================== */
