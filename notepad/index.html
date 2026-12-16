@@ -160,7 +160,7 @@ header.topbar{display:flex;align-items:center;justify-content:space-between;gap:
    ==================================================================== */
 const NOTEPAD_ENGINE_URL = 'https://script.google.com/macros/s/AKfycbzi2QzGBPfpGq8f-C6iy3n8vbdQ0ceM1VpZpvLhcOiuQ1I4B7ZlTD0aAgT5Xqo3FcKWpA/exec';
 const FORUM_ENGINE_URL = 'https://script.google.com/macros/s/AKfycbw5J9WRH-wsUVkFLaTI18MBMnjv3K8WHdF3l7_GwtXTADyHPheHDxHt8E4sqbGxXz8M/exec';
-const APP_VERSION = 'v1.1 — 2026-12-08';
+const APP_VERSION = 'v1.2 — 2026-12-16';
 
 const TICK_MS = 30000;          // check-in with the server while writing
 const AUTOSAVE_MIN_MS = 55000;  // save at most about once a minute, only when changed
@@ -309,7 +309,7 @@ function route(){
   const r = state;
   if(r.state === 'none') return renderMessage('No notepad assignment right now', 'Your teacher will open one in class.', false, '今はノートの課題がありません。');
   if(r.state === 'open') return renderWriting();
-  if(r.state === 'handedIn') return renderHandedIn({ words: r.handedIn.words, wordsAtStart: r.handedIn.wordsAtStart, sessionNo: r.session.no, how: r.handedIn.how });
+  if(r.state === 'handedIn') return renderHandedIn({ words: r.handedIn.words, wordsAtStart: r.handedIn.wordsAtStart, sessionNo: r.session.no, how: r.handedIn.how, noReopen: r.canReopen === false });
   if(r.state === 'finished') return renderFinished();
   return renderWaiting();
 }
@@ -394,21 +394,47 @@ function renderWaiting(){
   fillReadOnly();
   pollWhileWaiting();
 }
-function handedInCard(w, w0, no, how){
+function handedInCard(w, w0, no, how, reopen){
   const added = Math.max(0, w - (w0 || 0));
+  const until = reopen && state.session ? fmtClock(state.session.closeAt) : '';
   return `<div class="card center-card">
     <div class="big-icon" style="background:var(--ok)">✓</div>
     <h2>Saved and handed in</h2>
-    <p>Your writing for this session is saved. The notepad is closed until the next session.</p>
-    <p class="jp">保存しました。次の授業まで、ノートは閉じられます。</p>
+    ${reopen
+      ? `<p>Your writing for this session is saved. Want to add or fix something? You can open it again until ${esc(until)}.</p>
+    <p class="jp">保存しました。${esc(until)}までなら、もう一度開いて書き直せます。</p>
+    <button class="btn btn-primary" style="margin-top:14px" id="reopenBtn">Open again / もう一度開く</button>`
+      : `<p>Your writing for this session is saved. The notepad is closed until the next session.</p>
+    <p class="jp">保存しました。次の授業まで、ノートは閉じられます。</p>`}
     ${how === 'late' ? '<p style="margin-top:8px">Your computer was offline at the end, so it was sent a little late — your teacher can see that.</p>' : ''}
     <div class="facts"><span class="fact">Session ${no}</span><span class="fact">${w} words</span><span class="fact">+${added} this session</span></div>
-    ${nextOpenPill()}</div>`;
+    ${reopen ? '' : nextOpenPill()}</div>`;
+}
+function canReopenNow(how){
+  const s = state && state.session;
+  return how === 'leave' && !!s && !isMultiDay() && new Date(s.closeAt).getTime() - serverNow() > 30000;
 }
 function renderHandedIn(info){
   stopAll(); mode = 'handedIn';
-  $('#main').innerHTML = `<div class="stack">${assignHead(info.sessionNo)}${feedbackCard()}${handedInCard(info.words, info.wordsAtStart, info.sessionNo, info.how)}</div>`;
-  pollWhileWaiting(120000);
+  const reopen = !info.noReopen && canReopenNow(info.how);
+  $('#main').innerHTML = `<div class="stack">${assignHead(info.sessionNo)}${feedbackCard()}${handedInCard(info.words, info.wordsAtStart, info.sessionNo, info.how, reopen)}</div>`;
+  if(reopen){
+    $('#reopenBtn').addEventListener('click', reopenNotepad);
+    // Take the button away when the session's time runs out.
+    timers.clock = setInterval(() => { if(!canReopenNow(info.how)){ clearInterval(timers.clock); timers.clock = null; const b = $('#reopenBtn'); if(b) start(); } }, 5000);
+  }
+  pollWhileWaiting(reopen ? 30000 : 120000);
+}
+// v1.2: back into the notepad after Save & leave, while the session is open.
+async function reopenNotepad(){
+  const b = $('#reopenBtn'); if(b){ b.disabled = true; b.textContent = 'Opening… / 開いています…'; }
+  let r = null;
+  try { r = await api('npReopen', { assignmentId: state.assignment.id, sessionId: state.session.id }); } catch(e){ r = null; }
+  if(r && r.sessionExpired) return start();
+  if(r && r.ok){ closing = false; return start(); }
+  if(!r){ toast("Can't reach the server. Please try again."); if(b){ b.disabled = false; b.textContent = 'Open again / もう一度開く'; } return; }
+  toast(r.error || 'This session has closed.');
+  start();
 }
 function renderFinished(){
   stopAll(); mode = 'finished';
@@ -640,7 +666,7 @@ function confirmLeave(){
       [{ label:'Keep writing', cls:'btn-ghost', fn: closeModal }, { label:'Save & leave', cls:'btn-primary', fn: () => { closeModal(); leaveMultiDay(); } }]);
     return;
   }
-  showModal('📄', 'Hand in for today?', "Your writing will be saved and the notepad will close. You can't open it again until the next session. / 保存して提出します。次の授業まで開けません。",
+  showModal('📄', 'Hand in for today?', "Your writing will be saved and handed in. If there is still time, you can open it again until " + fmtClock(state.session.closeAt) + ". / 保存して提出します。" + fmtClock(state.session.closeAt) + "までなら、もう一度開けます。",
     [{ label:'Keep writing', cls:'btn-ghost', fn: closeModal }, { label:'Save & leave', cls:'btn-primary', fn: () => { closeModal(); closeNotepad('leave'); } }]);
 }
 // Locks the page first, then sends. Nothing typed after this moment can get in.
