@@ -438,7 +438,7 @@
       <div class="field"><label class="field-label">Password</label><input class="text-input" id="login-pass" type="password"></div>
       <button class="btn" style="width:100%" onclick="doLogin()" id="login-btn">Sign in →</button>
       <div class="msg" id="login-msg"></div>
-      <div class="version-tag">v4.32.8 — Grammar Quiz: export quiz data for analysis</div>
+      <div class="version-tag">v4.32.9 — Notepad: latest drafts as one Word file</div>
     </div>
   </div>
 
@@ -5706,7 +5706,7 @@ function npDraftsHeader() {
   return '<div class="card" style="padding:14px 16px"><div class="np-btns" style="justify-content:space-between">' +
     '<div class="np-btns"><label class="field-label" for="np-d-asg" style="margin:0">Assignment</label><select id="np-d-asg" style="width:auto;min-height:36px;padding:4px 10px" onchange="npDrafts.assignmentId=this.value;npDrafts.studentId=null;npOpenDrafts()">' +
     o.assignments.map(function(a) { return '<option value="' + a.id + '"' + (a.id === npDrafts.assignmentId ? ' selected' : '') + '>' + esc(a.name) + (a.status === 'active' ? '' : ' (finished)') + '</option>'; }).join('') + '</select></div>' +
-    '<div class="np-btns"><button class="btn btn-ghost btn-sm" onclick="npExportVersions()">⬇ All versions (CSV)</button><button class="btn btn-ghost btn-sm" onclick="npExportStats()">⬇ Writing counts (CSV)</button><button class="btn btn-ghost btn-sm" onclick="npExportPdf()">⬇ Final drafts (PDF)</button></div></div></div>';
+    '<div class="np-btns"><button class="btn btn-ghost btn-sm" onclick="npExportVersions()">⬇ All versions (CSV)</button><button class="btn btn-ghost btn-sm" onclick="npExportStats()">⬇ Writing counts (CSV)</button><button class="btn btn-ghost btn-sm" onclick="npExportPdf()">⬇ Final drafts (PDF)</button><button class="btn btn-ghost btn-sm" onclick="npExportWord()" title="One Word file, a new A4 page for each student, with a box for your comments">⬇ Latest drafts (Word)</button></div></div></div>';
 }
 function npRenderDrafts() {
   const cw = npDrafts.classWork, w = npDrafts.work;
@@ -5956,6 +5956,178 @@ async function npExportPdf() {
     });
   });
   doc.save(npFileBase() + '_final-drafts.pdf');
+}
+// v4.32.9: every student's current draft as ONE Word file, a new A4 page each:
+// student number, name, assignment and date of the latest session on top, the
+// text in the middle, a "Teacher comments" box at the bottom. The text starts
+// at 12 pt and shrinks to 10 pt if that keeps the student on one page. Longer
+// drafts are set at 11 pt over as many pages as they need: the top box repeats
+// on every page and the comments box follows the end of the text.
+// Line heights are fixed ("exact") in the file, so the number of lines (measured
+// here in Arial, the font used in the file) decides the height on the page.
+const NPW = {
+  pageH: 765, textW: 481,                 // printable height / text width in points (A4, 20 mm sides)
+  slack: 20,                              // kept free, in case Word breaks a line differently
+  box: 142,                               // comments box height (5 cm)
+  steps: [[12, 18], [11.5, 17], [11, 16.5], [11, 15], [10.5, 14.5], [10, 13.5], [10, 12.5]], // [font size, line height], tried in order
+  long: [11, 16.5]                        // drafts that need more than one page
+};
+async function npExportWord() {
+  if (!window.JSZip) { showToast('Word tool still loading — try again in a moment.'); return; }
+  const asgId = npDrafts.assignmentId;
+  let r, cw;
+  try {
+    r = await npApi({ action: 'npExport', assignmentId: asgId, kind: 'final' });
+    cw = await npApi({ action: 'npGetClassWork', assignmentId: asgId });
+  } catch (e) { return; }
+  const dates = {};
+  cw.sessions.forEach(function(s) { if (!s.multiDay) dates[s.no] = s.openAt; });
+  const pages = [], overOne = [];
+  r.rows.forEach(function(row) {
+    const paras = npWordParas(row.html);
+    if (!paras.length) return;
+    // A session open over several days: the day this student last wrote in it.
+    const fit = npWordFit(paras, row, r.assignment.name);
+    if (!fit.fits) overOne.push(row.name);
+    pages.push(npWordPage(paras, fit, row, r.assignment.name, npWordDate(dates[row.sessionNo] || row.updatedAt), pages.length > 0));
+  });
+  if (!pages.length) { showToast('No drafts yet.'); return; }
+  const zip = new JSZip();
+  npWordFiles(pages.join('')).forEach(function(f) { zip.file(f[0], f[1]); });
+  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = npFileBase() + '_latest-drafts.docx'; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function() { URL.revokeObjectURL(url); }, 2000);
+  const written = {}; r.rows.forEach(function(row) { if (npWordParas(row.html).length) written[row.studentId] = true; });
+  const none = cw.students.filter(function(s) { return !written[s.studentId]; }).length;
+  showToast(pages.length + ' student' + (pages.length === 1 ? '' : 's') + ' exported.' + (none ? ' No page for ' + none + ' with no draft.' : '') +
+    (overOne.length ? ' More than one page: ' + overOne.join(', ') + '.' : ''));
+}
+function npWordDate(v) {
+  const d = new Date(v || '');
+  return isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+// Draft → paragraphs [{ align, runs: [{ text, b, i, u }] }], as the notepad shows
+// them (<div><br></div> is one blank line). Blank lines at the start/end dropped.
+function npWordParas(html) {
+  const root = document.createElement('div'); root.innerHTML = npSanitize(html);
+  const out = []; let cur = null;
+  const open = function(align) { cur = { align: align, runs: [] }; out.push(cur); };
+  (function walk(node, st, align) {
+    node.childNodes.forEach(function(n) {
+      if (n.nodeType === 3) {
+        const text = n.nodeValue.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\u00a0/g, ' ')
+          .replace(/[\u0000-\u0009\u000b-\u001f\u200b\ufeff\ufffe\uffff]/g, '').replace(/[\ud800-\udbff](?![\udc00-\udfff])|(^|[^\ud800-\udbff])[\udc00-\udfff]/g, '$1');
+        text.split('\n').forEach(function(part, i) {
+          if (i) { if (!cur) open(align); cur = null; }
+          if (part) { if (!cur) open(align); cur.runs.push({ text: part, b: st.b, i: st.i, u: st.u }); }
+        });
+        return;
+      }
+      if (n.nodeType !== 1) return;
+      if (n.tagName === 'BR') { if (!cur) open(align); cur = null; return; }
+      if (n.tagName === 'DIV') { cur = null; walk(n, st, n.style.textAlign || align); cur = null; return; }
+      walk(n, { b: st.b || n.tagName === 'B', i: st.i || n.tagName === 'I', u: st.u || n.tagName === 'U' }, align);
+    });
+  })(root, { b: false, i: false, u: false }, 'left');
+  const blank = function(p) { return !p.runs.some(function(x) { return x.text.trim(); }); };
+  while (out.length && blank(out[0])) out.shift();
+  while (out.length && blank(out[out.length - 1])) out.pop();
+  return out;
+}
+// Width of a piece of text at 1 pt. Full-width (Japanese) characters are 1 em.
+let npWordCtx = null;
+const NPW_WIDE = /[\u1100-\u11ff\u2e80-\u9fff\ua960-\ua97f\uac00-\ud7ff\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/;
+function npWordWidth(text, b, i) {
+  if (!npWordCtx) { npWordCtx = document.createElement('canvas').getContext('2d'); }
+  npWordCtx.font = (i ? 'italic ' : '') + (b ? 'bold ' : '') + '100px Arial, "Liberation Sans", Helvetica, sans-serif';
+  npWordCtx.fontKerning = 'none';
+  let wide = 0;
+  const rest = Array.from(text).filter(function(c) {
+    if (NPW_WIDE.test(c)) { wide += 1; return false; }
+    if (c.length > 1) { wide += 1.4; return false; }   // emoji
+    return true;
+  }).join('');
+  return wide + (rest ? npWordCtx.measureText(rest).width / 100 : 0);
+}
+// Pieces a line can be broken between: words, spaces, single Japanese characters.
+function npWordPieces(p) {
+  const pieces = []; let glue = false;
+  p.runs.forEach(function(run) {
+    (run.text.match(/ +|[^ \-]*-+|[^ \-]+/g) || []).forEach(function(tok) {
+      const parts = tok[0] === ' ' || !NPW_WIDE.test(tok) ? [tok] : tok.split(/([\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7ff\uf900-\ufaff\uff00-\uff60])/).filter(Boolean);
+      parts.forEach(function(t) {
+        const space = t[0] === ' ', w = npWordWidth(t, run.b, run.i), breaks = space || /-$/.test(t) || NPW_WIDE.test(t);
+        if (glue && !space && !NPW_WIDE.test(t)) pieces[pieces.length - 1].w += w;   // same word, new formatting
+        else pieces.push({ w: w, space: space });
+        glue = !breaks;
+      });
+    });
+  });
+  return pieces;
+}
+function npWordLines(pieces, size, width) {
+  const max = width / 1.01; let lines = 1, x = 0;
+  pieces.forEach(function(p) {
+    const w = p.w * size;
+    if (p.space) { x += w; return; }
+    if (x + w > max && x > 0) { lines++; x = 0; }
+    x += w;
+    while (x > max) { lines++; x -= max; }
+  });
+  return lines;
+}
+function npWordFit(paras, row, asgName) {
+  const measured = paras.map(npWordPieces);
+  const cell = function(label, text, w) { return npWordLines(npWordPieces({ runs: [{ text: label + ' ' + text, b: true }] }), 10.5, w - 14); };
+  const head = [Math.max(cell('Student number:', row.studentNumber, 281), cell('Name:', row.name, 200)), Math.max(cell('Assignment:', asgName, 281), 1)]
+    .reduce(function(s, n) { return s + n * 14 + 8; }, 0);
+  const room = Math.floor(NPW.pageH - NPW.slack - head - 10 - NPW.box);
+  for (let k = 0; k < NPW.steps.length; k++) {
+    const st = NPW.steps[k];
+    const lines = measured.reduce(function(s, p) { return s + npWordLines(p, st[0], NPW.textW); }, 0);
+    if (lines * st[1] + 13 <= room) return { size: st[0], line: st[1], room: room, fits: true };
+  }
+  return { size: NPW.long[0], line: NPW.long[1], room: 0, fits: false };
+}
+function npWordXml(s) { return String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+function npWordRun(text, o) {
+  return '<w:r><w:rPr>' + (o.b ? '<w:b/>' : '') + (o.i ? '<w:i/>' : '') + (o.color ? '<w:color w:val="' + o.color + '"/>' : '') +
+    '<w:sz w:val="' + Math.round(o.size * 2) + '"/><w:szCs w:val="' + Math.round(o.size * 2) + '"/>' + (o.u ? '<w:u w:val="single"/>' : '') + '</w:rPr><w:t xml:space="preserve">' + npWordXml(text) + '</w:t></w:r>';
+}
+function npWordP(runs, line, align, extra) {
+  return '<w:p><w:pPr>' + (extra || '') + '<w:spacing w:before="0" w:after="0" w:line="' + Math.round(line * 20) + '" w:lineRule="exact"/>' +
+    (align && align !== 'left' ? '<w:jc w:val="' + align + '"/>' : '') + '</w:pPr>' + runs + '</w:p>';
+}
+function npWordPage(paras, fit, row, asgName, date, breakBefore) {
+  const line = '<w:top w:val="single" w:sz="4" w:color="8A8F88"/><w:left w:val="single" w:sz="4" w:color="8A8F88"/><w:bottom w:val="single" w:sz="4" w:color="8A8F88"/><w:right w:val="single" w:sz="4" w:color="8A8F88"/>';
+  const cell = function(w, label, text) {
+    return '<w:tc><w:tcPr><w:tcW w:w="' + w + '" w:type="dxa"/><w:tcBorders>' + line + '</w:tcBorders><w:vAlign w:val="center"/></w:tcPr>' +
+      npWordP(npWordRun(label + ' ', { size: 9, color: '5B6358' }) + npWordRun(text, { size: 10.5, b: true }), 14) + '</w:tc>';
+  };
+  const text = paras.map(function(p) { return npWordP(p.runs.map(function(x) { return npWordRun(x.text, { b: x.b, i: x.i, u: x.u, size: fit.size }); }).join(''), fit.line, p.align); }).join('');
+  const headRow = function(cells) { return '<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>' + cells + '</w:tr>'; };
+  const mar = function(t, l, b, r) { return '<w:tcMar><w:top w:w="' + t + '" w:type="dxa"/><w:left w:w="' + l + '" w:type="dxa"/><w:bottom w:w="' + b + '" w:type="dxa"/><w:right w:w="' + r + '" w:type="dxa"/></w:tcMar>'; };
+  return npWordP('', 1, '', breakBefore ? '<w:pageBreakBefore/>' : '') +
+    '<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="120" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="120" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="5638"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+    headRow(cell(5638, 'Student number:', row.studentNumber) + cell(4000, 'Name:', row.name)) +
+    headRow(cell(5638, 'Assignment:', asgName) + cell(4000, 'Latest session:', date)) +
+    '<w:tr>' + (fit.room ? '<w:trPr><w:trHeight w:val="' + fit.room * 20 + '" w:hRule="atLeast"/></w:trPr>' : '') + '<w:tc><w:tcPr><w:tcW w:w="9638" w:type="dxa"/><w:gridSpan w:val="2"/>' + mar(160, 0, fit.room ? 100 : 160, 0) + '</w:tcPr>' + text + '</w:tc></w:tr>' +
+    '<w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="' + NPW.box * 20 + '" w:hRule="atLeast"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="9638" w:type="dxa"/><w:gridSpan w:val="2"/><w:tcBorders>' + line + '</w:tcBorders></w:tcPr>' +
+    npWordP(npWordRun('Teacher comments', { size: 9, b: true, color: '5B6358' }), 14) + '<w:p/></w:tc></w:tr></w:tbl>';
+}
+function npWordFiles(body) {
+  const X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml.';
+  return [
+    ['[Content_Types].xml', X + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="' + CT + 'document.main+xml"/><Override PartName="/word/styles.xml" ContentType="' + CT + 'styles+xml"/><Override PartName="/word/settings.xml" ContentType="' + CT + 'settings+xml"/></Types>'],
+    ['_rels/.rels', X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + REL + '/officeDocument" Target="word/document.xml"/></Relationships>'],
+    ['word/_rels/document.xml.rels', X + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="' + REL + '/styles" Target="styles.xml"/><Relationship Id="rId2" Type="' + REL + '/settings" Target="settings.xml"/></Relationships>'],
+    ['word/styles.xml', X + '<w:styles ' + W + '><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Yu Gothic" w:cs="Arial"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:widowControl w:val="0"/><w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/><w:spacing w:before="0" w:after="0"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>'],
+    ['word/settings.xml', X + '<w:settings ' + W + '><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>'],
+    ['word/document.xml', X + '<w:document ' + W + '><w:body>' + body + npWordP('', 1) +
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="850" w:right="1134" w:bottom="680" w:left="1134" w:header="400" w:footer="400" w:gutter="0"/></w:sectPr></w:body></w:document>']
+  ];
 }
 function npPdfBlocks(html) {
   const root = document.createElement('div'); root.innerHTML = npSanitize(html);
